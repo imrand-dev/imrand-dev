@@ -1,0 +1,373 @@
+name: HackerRank Stats Card
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - README.md
+      - .github/workflows/hackerrank.yml
+  schedule:
+    - cron: '17 1 * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: hackerrank-stats-card
+  cancel-in-progress: true
+
+jobs:
+  refresh:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Generate HackerRank Card
+        shell: python
+        run: |
+          import json
+          import re
+          import time
+          import urllib.request as http
+
+          from pathlib import Path
+          from html import escape
+          from datetime import datetime, timezone, timedelta
+          from xml.etree import ElementTree as ET
+
+          out = Path("assets/problem-solving")
+          out.mkdir(parents=True, exist_ok=True)
+
+          md = Path("README.md").read_text(encoding="utf-8")
+
+          tz = timezone(timedelta(hours=6))
+          date = datetime.now(tz).strftime("%d-%m-%Y")
+
+          # Dynamic HackerRank Username
+
+          pattern = (
+              r'https://(?:www\.)?hackerrank\.com/'
+              r'profile/([a-zA-Z0-9_.-]+)'
+          )
+
+          matches = re.findall(pattern, md, re.I)
+
+          if not matches:
+              raise ValueError("HackerRank profile URL not found in README")
+
+          username = matches[0]
+
+          print(f"Generating HackerRank card for {username}")
+
+          # API Request with Retry
+
+          def fetch(url):
+              headers = {
+                  "User-Agent": "Mozilla/5.0",
+                  "Accept": "application/json"
+              }
+
+              for attempt in range(3):
+                  try:
+                      req = http.Request(url, headers=headers)
+
+                      with http.urlopen(req, timeout=20) as r:
+                          return json.load(r)
+
+                  except Exception as err:
+                      print(f"Attempt {attempt+1}: {err}")
+
+                      if attempt == 2:
+                          raise
+
+                      time.sleep(3)
+
+          # HackerRank Statistics
+
+          def get_stats(u):
+              base = "https://www.hackerrank.com/"
+
+              data = fetch(
+                  base + "rest/hackers/" + u + "/badges"
+              )
+
+              badges = data.get("models")
+
+              if not isinstance(badges, list):
+                  raise ValueError("Invalid HackerRank badge data")
+
+              stars = sorted([
+                  (
+                      int(b.get("stars") or 0),
+                      b.get("badge_name", "Badge")
+                  )
+                  for b in badges
+                  if int(b.get("stars") or 0) > 0
+              ], reverse=True)
+
+              rows = [
+                  (label, n, max(6, n))
+                  for n, label in stars[:3]
+              ]
+
+              certificates = "—"
+
+              try:
+                  data = fetch(
+                      base +
+                      "community/v1/test_results/"
+                      "hacker_certificate?username=" + u
+                  )
+
+                  certificates = sum(
+                      c.get("attributes", {}).get("status")
+                      == "test_passed"
+                      for c in data.get("data", [])
+                  )
+
+              except Exception as err:
+                  print(f"::warning::Certificate data unavailable: {err}")
+
+              total_stars = sum(n for n, _ in stars)
+
+              return (
+                  len(stars),
+                  len(badges),
+                  rows,
+                  certificates,
+                  total_stars
+              )
+
+          # HackerRank Logo
+
+          def logo():
+              return (
+                  '<svg x="20" y="12" width="28" height="32" '
+                  'viewBox="45 26 422 460">'
+                  '<path fill="#2ec866" d="'
+                  'M454.843 141.001c-13.019-22.417-172.832-115-198.859-115-'
+                  '26.019 0-185.895 92.351-198.84 115-12.947 22.649-'
+                  '13.019 207.358 0 230.009 13.018 22.639 172.839 '
+                  '114.989 198.84 114.989 26 0 185.841-92.466 '
+                  '198.851-114.999 13.007-22.533 13.016-207.583.008-229.999z'
+                  'M309.862 398.15c-3.559 0-36.756-32.137-34.141-34.762.'
+                  '781-.78 5.625-1.328 15.768-1.644 0-23.564.53-61.622.'
+                  '844-77.553.038-1.814-.395-3.081-.395-5.256h-71.812'
+                  'c0 6.379-.412 32.523 1.232 65.479.205 4.078-1.42 '
+                  '5.353-5.158 5.335-9.102-.025-18.211-.099-27.321-.071-'
+                  '3.683.009-5.274-1.374-5.157-5.488.826-30.043 '
+                  '2.66-75.488-.134-191.07v-2.849c-8.688-.314-14.717-.862-'
+                  '15.508-1.652-2.624-2.624 31.032-34.76 34.581-34.76 '
+                  '3.558 0 36.989 32.145 34.383 34.76-.782.781-7.098 '
+                  '1.338-15.067 1.652v2.84c-2.174 23.135-1.823 71.506-'
+                  '2.362 94.686h72.107c0-4.089.351-31.212-1.077-75.145-'
+                  '.091-3.047.853-4.646 3.781-4.672 9.945-.072 '
+                  '19.9-.117 29.855-.055 3.108.019 4.105 1.546 '
+                  '4.043 4.834-3.28 171.861-.594 159.867-.594 188.975 '
+                  '7.97.315 15.112.864 15.895 1.655 2.588 2.615-'
+                  '30.205 34.761-33.763 34.761z"/>'
+                  '</svg>'
+              )
+
+          # White Theme Responsive SVG
+
+          def render(u, total, limit, rows, certificates, total_stars):
+
+              s = [
+                  '<svg xmlns="http://www.w3.org/2000/svg" '
+                  'width="498" height="200" '
+                  'viewBox="0 0 498 200" '
+                  'preserveAspectRatio="xMinYMin meet" '
+                  'role="img">',
+
+                  f'<title>HackerRank statistics for {escape(u)}</title>',
+
+                  '<rect x="0.5" y="0.5" '
+                  'width="497" height="199" '
+                  'rx="5" fill="#ffffff" '
+                  'stroke="#dedede"/>'
+              ]
+
+              # Lato Typography
+
+              def text(x, y, value, size=16,
+                       anchor="start", color="#111111",
+                       weight=700):
+
+                  s.append(
+                      f'<text x="{x}" y="{y}" '
+                      f'font-family="Lato, Arial, sans-serif" '
+                      f'font-size="{size}" '
+                      f'font-weight="{weight}" '
+                      f'text-anchor="{anchor}" '
+                      f'fill="{color}">'
+                      f'{escape(str(value))}</text>'
+                  )
+
+              def rect(x, y, w, h, color, radius=2):
+                  s.append(
+                      f'<rect x="{x}" y="{y}" '
+                      f'width="{w}" height="{h}" '
+                      f'rx="{radius}" fill="{color}"/>'
+                  )
+
+              # Header: Logo + Username
+
+              s.append(logo())
+
+              text(
+                  60, 35, u,
+                  23, "start", "#111111", 700
+              )
+
+              # Circular Progress Background
+
+              s.append(
+                  '<circle cx="70" cy="109" r="40" '
+                  'fill="none" stroke="#e2e2e2" '
+                  'stroke-width="6"/>'
+              )
+
+              # Circular Progress Value
+
+              if total and limit:
+                  circumference = 251.327
+                  progress = circumference * min(1, total/limit)
+
+                  s.append(
+                      f'<circle cx="70" cy="109" r="40" '
+                      f'fill="none" stroke="#2ec866" '
+                      f'stroke-width="6" '
+                      f'stroke-linecap="round" '
+                      f'stroke-dasharray="{progress} {circumference}" '
+                      f'transform="rotate(-90 70 109)"/>'
+                  )
+
+              # Total Badge Count
+
+              text(
+                  70, 112, total,
+                  26, "middle", "#111111", 700
+              )
+
+              text(
+                  70, 128, "Badges",
+                  12, "middle", "#666666", 400
+              )
+
+              # Badge Category Colors
+
+              colors = [
+                  "#00B8A3",
+                  "#FFC01E",
+                  "#FF375F"
+              ]
+
+              # Category Statistics
+
+              for i, (label, n, m) in enumerate(rows):
+
+                  y = 64 + 39*i
+
+                  if len(label) > 22:
+                      label = label[:19] + "..."
+
+                  text(
+                      158, y, label,
+                      18, "start", "#111111", 700
+                  )
+
+                  text(
+                      470, y, f"{n} ★",
+                      15, "end", "#808080", 700
+                  )
+
+                  # Progress Bar Background
+
+                  rect(
+                      158, y+8, 312, 4,
+                      "#e2e2e2", 2
+                  )
+
+                  # Progress Bar Value
+
+                  width = 312 * min(1, n/m) if m else 0
+
+                  if width > 0:
+                      rect(
+                          158, y+8, width, 4,
+                          colors[i], 2
+                      )
+
+              # Empty Profile
+
+              if not rows:
+                  text(
+                      158, 109,
+                      "No starred badges yet",
+                      15, "start", "#777777", 400
+                  )
+
+              # Footer Separator
+
+              s.append(
+                  '<path d="M20 168 H478" '
+                  'stroke="#e6e6e6" stroke-width="1"/>'
+              )
+
+              # Certificates and Total Stars
+
+              footer = (
+                  f"Certificates: {certificates} / "
+                  f"Total stars: {total_stars}"
+              )
+
+              text(
+                  20, 186, footer,
+                  11, "start", "#666666", 400
+              )
+
+              # Last Updated Date
+
+              text(
+                  478, 186, date,
+                  10, "end", "#777777", 400
+              )
+
+              result = "\n".join(s + ["</svg>"])
+
+              ET.fromstring(result)
+
+              return result
+
+          # Generate and Save Card
+
+          stats = get_stats(username)
+
+          svg = render(username, *stats)
+
+          path = out / "hackerrank.svg"
+
+          path.write_text(svg, encoding="utf-8")
+
+          print(f"Successfully generated: {path}")
+
+      - name: Commit and Push Card
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add assets/problem-solving/hackerrank.svg
+
+          if ! git diff --cached --quiet; then
+            git commit -m "Update HackerRank statistics"
+            git push
+          else
+            echo "No changes to commit."
+          fi
+
+# End of workflow
