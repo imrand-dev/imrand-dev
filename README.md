@@ -135,6 +135,17 @@ Currently learning how LLMs work and how to integrate them into web applications
 
 ---
 
+## 🎯 Coding Profiles  
+
+<div align="left">
+  <a href="https://leetcode.com/u/imranxyz/">
+    <img src="https://leetcard.jacoblin.cool/imranxyz?theme=light&font=Lato&ext=heatmap" width="400" alt="LeetCode Statistics"/>
+  </a>
+  <a href="https://www.hackerrank.com/profile/imranyxz">
+    <img valign="top" src="./assets/problem-solving/hackerrank.svg" width="400" alt="HackerRank Statistics"/>
+  </a>
+</div>
+
 
 
 
